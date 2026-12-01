@@ -38,6 +38,7 @@ Regras que a interface deve respeitar mesmo em protótipo:
 - CPF: `cpf_cifrado` (AES-GCM) + `cpf_hash` (HMAC, único) + `cpf_final` (2 dígitos para exibir mascarado). Nunca retornar CPF em claro.
 - Uploads: `POST /uploads?tipo=perfil|anuncio` (bytes crus, JPG/PNG/WebP, até 1,5 MB), chave `usuarios/<userId>/<tipo>/<uuid>.<ext>`; a posse é conferida pelo prefixo + existência na tabela `arquivos`. Fotos servidas por `GET /arquivos/<chave>` (imutáveis).
 - Migrações em `api/migrations/` (`npm run api:migrar:local` / `api:migrar`). Contratos de resposta em `src/types/api.ts`.
+- Esquema alinhado ao modelo da Atividade 01 (migração `0006_modelagem_cap10.sql`): `users.email_confirmado` BOOLEAN, `listings.usuario_id` e `listings.preco` DECIMAL(10,2) em reais, `listing_images.item_id`/`arquivo`, `ratings.item_id`. O contrato da API continua em centavos (`precoCentavos`; conversão em `converterParaCentavos`/`converterParaReais` de `api/src/mapeadores.ts`) e `chave` nas imagens. **Aplicar a 0006 no D1 de produção antes de publicar a API nova**, senão as consultas falham.
 
 ## Regras de produto (Sprint 2)
 

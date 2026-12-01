@@ -5,6 +5,7 @@ import type { Env } from '../env';
 import { calcularCaixa, calcularDistanciaKm, type Coordenadas } from '../geo';
 import { ErroApi, agoraIso, responderJson } from '../http';
 import {
+  converterParaCentavos,
   estaEmDestaque,
   extrairLocalizacao,
   mapearDetalhesTrocaDoacao,
@@ -88,8 +89,8 @@ export async function listarVitrine(request: Request, env: Env, origem: string) 
 
   const precoMin = lerNumero(p, 'precoMin');
   const precoMax = lerNumero(p, 'precoMax');
-  if (precoMin !== null) adicionar('COALESCE(l.preco_centavos, l.valor_estimado_centavos) >= ?', precoMin);
-  if (precoMax !== null) adicionar('COALESCE(l.preco_centavos, l.valor_estimado_centavos) <= ?', precoMax);
+  if (precoMin !== null) adicionar('COALESCE(ROUND(l.preco * 100), l.valor_estimado_centavos) >= ?', precoMin);
+  if (precoMax !== null) adicionar('COALESCE(ROUND(l.preco * 100), l.valor_estimado_centavos) <= ?', precoMax);
 
   const busca = lerTexto(p, 'q');
   if (busca) {
@@ -164,8 +165,8 @@ export async function listarVitrine(request: Request, env: Env, origem: string) 
   }
 
   const pagina = Math.max(0, Number.parseInt(p.get('pagina') ?? '0', 10) || 0);
-  const sql = `SELECT l.*, (SELECT chave FROM listing_images i WHERE i.listing_id = l.id ORDER BY ordem LIMIT 1) AS capa
-     FROM listings l JOIN users u ON u.id = l.user_id
+  const sql = `SELECT l.*, (SELECT arquivo FROM listing_images i WHERE i.item_id = l.id ORDER BY ordem LIMIT 1) AS capa
+     FROM listings l JOIN users u ON u.id = l.usuario_id
      WHERE ${condicoes.join(' AND ')}
      ORDER BY CASE WHEN l.destaque_ate > ? THEN 0 ELSE 1 END, l.criado_em DESC
      LIMIT ? OFFSET ?`;
@@ -204,7 +205,7 @@ export async function listarVitrine(request: Request, env: Env, origem: string) 
       categoria: row.categoria,
       subcategoria: row.subcategoria,
       condicao: row.condicao,
-      precoCentavos: row.preco_centavos,
+      precoCentavos: converterParaCentavos(row.preco),
       valorEstimadoCentavos: row.valor_estimado_centavos,
       capaUrl: montarUrlArquivo(origem, row.capa),
       localizacao: extrairLocalizacao(row),
@@ -223,16 +224,16 @@ export async function listarVitrine(request: Request, env: Env, origem: string) 
 export async function obterAnuncioPublico(request: Request, env: Env, anuncioId: string, origem: string) {
   const anuncio = await env.DB.prepare('SELECT * FROM listings WHERE id = ?').bind(anuncioId).first<AnuncioRow>();
   const sessao = await buscarSessao(env, request);
-  const proprio = anuncio !== null && sessao?.userId === anuncio.user_id;
+  const proprio = anuncio !== null && sessao?.userId === anuncio.usuario_id;
 
   if (!anuncio || (anuncio.status === 'arquivado' && !proprio)) {
     throw new ErroApi(404, 'NAO_ENCONTRADO', 'Este anúncio não está mais disponível.');
   }
 
   const [imagens, anunciante, reputacao] = await env.DB.batch([
-    env.DB.prepare('SELECT chave FROM listing_images WHERE listing_id = ? ORDER BY ordem').bind(anuncioId),
-    env.DB.prepare('SELECT id, nome_publico, tipo_conta, foto_chave, criado_em FROM users WHERE id = ?').bind(anuncio.user_id),
-    env.DB.prepare('SELECT AVG(nota) AS media, COUNT(*) AS total FROM ratings WHERE avaliado_id = ?').bind(anuncio.user_id),
+    env.DB.prepare('SELECT arquivo FROM listing_images WHERE item_id = ? ORDER BY ordem').bind(anuncioId),
+    env.DB.prepare('SELECT id, nome_publico, tipo_conta, foto_chave, criado_em FROM users WHERE id = ?').bind(anuncio.usuario_id),
+    env.DB.prepare('SELECT AVG(nota) AS media, COUNT(*) AS total FROM ratings WHERE avaliado_id = ?').bind(anuncio.usuario_id),
   ]);
 
   const dono = anunciante.results[0] as {
@@ -252,13 +253,13 @@ export async function obterAnuncioPublico(request: Request, env: Env, anuncioId:
     subcategoria: anuncio.subcategoria,
     condicao: anuncio.condicao,
     modalidade: anuncio.modalidade,
-    precoCentavos: anuncio.preco_centavos,
+    precoCentavos: converterParaCentavos(anuncio.preco),
     aceitaOfertas: anuncio.aceita_ofertas === 1,
     ...mapearDetalhesTrocaDoacao(anuncio),
     entregas: JSON.parse(anuncio.entregas) as AnuncioPublico['entregas'],
     localizacao: extrairLocalizacao(anuncio),
     status: anuncio.status,
-    imagens: (imagens.results as { chave: string }[]).map((imagem) => montarUrlArquivo(origem, imagem.chave) ?? ''),
+    imagens: (imagens.results as { arquivo: string }[]).map((imagem) => montarUrlArquivo(origem, imagem.arquivo) ?? ''),
     emDestaque: estaEmDestaque(anuncio),
     criadoEm: anuncio.criado_em,
     anunciante: {

@@ -160,8 +160,8 @@ export async function ativarConta(request: Request, env: Env) {
     throw new ErroApi(410, 'LINK_INVALIDO', 'Este link expirou ou já foi usado. Peça um novo no app.');
   }
 
-  await env.DB.prepare('UPDATE users SET email_confirmado_em = COALESCE(email_confirmado_em, ?), atualizado_em = ? WHERE id = ?')
-    .bind(agoraIso(), agoraIso(), userId)
+  await env.DB.prepare('UPDATE users SET email_confirmado = 1, atualizado_em = ? WHERE id = ?')
+    .bind(agoraIso(), userId)
     .run();
 
   const resposta: MensagemResposta = { mensagem: 'E-mail confirmado. Você já pode publicar itens.' };
@@ -174,7 +174,7 @@ export async function reenviarAtivacao(request: Request, env: Env) {
   if (!usuario) {
     throw new ErroApi(401, 'SESSAO_INVALIDA', 'Sua sessão expirou. Entre novamente.');
   }
-  if (usuario.email_confirmado_em) {
+  if (usuario.email_confirmado) {
     throw new ErroApi(409, 'EMAIL_JA_CONFIRMADO', 'Seu e-mail já está confirmado.');
   }
   if (await enviouRecentemente(env, usuario.id, 'ativacao')) {

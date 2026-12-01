@@ -32,7 +32,7 @@ export interface UsuarioRow {
   bairro: string | null;
   cidade: string | null;
   uf: string | null;
-  email_confirmado_em: string | null;
+  email_confirmado: number;
   tipo_conta: TipoAnuncianteId;
   latitude: number | null;
   longitude: number | null;
@@ -43,14 +43,14 @@ export interface UsuarioRow {
 
 export interface AnuncioRow {
   id: string;
-  user_id: string;
+  usuario_id: string;
   titulo: string;
   descricao: string;
   categoria: CategoriaId;
   subcategoria: string;
   condicao: CondicaoId;
   modalidade: Modalidade;
-  preco_centavos: number | null;
+  preco: number | null;
   aceita_ofertas: number;
   preferencia_troca: string | null;
   valor_estimado_centavos: number | null;
@@ -76,8 +76,8 @@ export interface AnuncioRow {
 }
 
 interface ImagemRow {
-  listing_id: string;
-  chave: string;
+  item_id: string;
+  arquivo: string;
 }
 
 interface PedidoRow {
@@ -99,6 +99,15 @@ export function mapearDetalhesTrocaDoacao(row: AnuncioRow) {
     doacaoDestino: row.doacao_destino,
     doacaoImediata: row.doacao_imediata === 1,
   };
+}
+
+// O banco guarda o preço em reais (DECIMAL); o contrato da API segue em centavos.
+export function converterParaCentavos(preco: number | null) {
+  return preco === null ? null : Math.round(preco * 100);
+}
+
+export function converterParaReais(centavos: number | null) {
+  return centavos === null ? null : centavos / 100;
 }
 
 export function montarUrlArquivo(origem: string, chave: string | null) {
@@ -123,7 +132,7 @@ export function mapearUsuarioPrivado(row: UsuarioRow, origem: string, env: Env):
   return {
     id: row.id,
     email: row.email,
-    emailConfirmado: row.email_confirmado_em !== null,
+    emailConfirmado: row.email_confirmado === 1,
     exigeConfirmacaoEmail: exigeConfirmacaoEmail(env),
     nomeCompleto: row.nome_completo,
     nomePublico: row.nome_publico,
@@ -152,7 +161,7 @@ function calcularSelos(usuario: UsuarioRow, concluidas: number, media: number | 
   const selos: Selo[] = [];
   const seisMesesAtras = new Date(Date.now() - 182 * 24 * 60 * 60_000).toISOString();
 
-  if (usuario.email_confirmado_em) {
+  if (usuario.email_confirmado) {
     selos.push({ id: 'email', label: 'E-mail confirmado', descricao: 'Confirmou o e-mail pelo link de ativação.' });
   }
   if (usuario.foto_chave) {
@@ -187,11 +196,11 @@ export async function carregarUsuarioPublico(env: Env, userId: string, origem: s
        WHERE r.avaliado_id = ? ORDER BY r.criado_em DESC LIMIT 5`,
     ).bind(userId),
     env.DB.prepare(
-      "SELECT modalidade, COUNT(*) AS total FROM listings WHERE user_id = ? AND concluido_em IS NOT NULL GROUP BY modalidade",
+      "SELECT modalidade, COUNT(*) AS total FROM listings WHERE usuario_id = ? AND concluido_em IS NOT NULL GROUP BY modalidade",
     ).bind(userId),
     env.DB.prepare(
-      `SELECT l.*, (SELECT chave FROM listing_images i WHERE i.listing_id = l.id ORDER BY ordem LIMIT 1) AS capa
-       FROM listings l WHERE l.user_id = ? AND l.status IN ('disponivel', 'reservado', 'negociando')
+      `SELECT l.*, (SELECT arquivo FROM listing_images i WHERE i.item_id = l.id ORDER BY ordem LIMIT 1) AS capa
+       FROM listings l WHERE l.usuario_id = ? AND l.status IN ('disponivel', 'reservado', 'negociando')
        ORDER BY l.atualizado_em DESC LIMIT 20`,
     ).bind(userId),
   ]);
@@ -223,7 +232,7 @@ export async function carregarUsuarioPublico(env: Env, userId: string, origem: s
     id: row.id,
     titulo: row.titulo,
     modalidade: row.modalidade,
-    precoCentavos: row.preco_centavos,
+    precoCentavos: converterParaCentavos(row.preco),
     capaUrl: montarUrlArquivo(origem, row.capa),
     status: row.status,
     localizacao: extrairLocalizacao(row),
@@ -238,7 +247,7 @@ export async function carregarUsuarioPublico(env: Env, userId: string, origem: s
     descricao: usuario.descricao,
     localizacao: extrairLocalizacao(usuario),
     membroDesde: usuario.criado_em,
-    emailConfirmado: usuario.email_confirmado_em !== null,
+    emailConfirmado: usuario.email_confirmado === 1,
     reputacao: { media, total: resumo.total, ultimas: avaliacoes },
     selos: calcularSelos(usuario, impacto.itensReutilizados, media, resumo.total),
     impacto,
@@ -252,10 +261,10 @@ export async function carregarAnunciosProprios(env: Env, userId: string, origem:
   const parametros = anuncioId ? [userId, anuncioId] : [userId];
 
   const [anuncios, imagens, pedidos] = await env.DB.batch([
-    env.DB.prepare(`SELECT l.* FROM listings l WHERE l.user_id = ? ${filtro} ORDER BY l.atualizado_em DESC`).bind(...parametros),
+    env.DB.prepare(`SELECT l.* FROM listings l WHERE l.usuario_id = ? ${filtro} ORDER BY l.atualizado_em DESC`).bind(...parametros),
     env.DB.prepare(
-      `SELECT i.listing_id, i.chave FROM listing_images i JOIN listings l ON l.id = i.listing_id
-       WHERE l.user_id = ? ${filtro} ORDER BY i.ordem`,
+      `SELECT i.item_id, i.arquivo FROM listing_images i JOIN listings l ON l.id = i.item_id
+       WHERE l.usuario_id = ? ${filtro} ORDER BY i.ordem`,
     ).bind(...parametros),
     env.DB.prepare(
       `SELECT h.id, h.listing_id, h.plano, h.status, h.criado_em FROM highlight_orders h
@@ -266,7 +275,7 @@ export async function carregarAnunciosProprios(env: Env, userId: string, origem:
 
   const imagensPorAnuncio = new Map<string, ImagemRow[]>();
   for (const imagem of imagens.results as ImagemRow[]) {
-    imagensPorAnuncio.set(imagem.listing_id, [...(imagensPorAnuncio.get(imagem.listing_id) ?? []), imagem]);
+    imagensPorAnuncio.set(imagem.item_id, [...(imagensPorAnuncio.get(imagem.item_id) ?? []), imagem]);
   }
 
   const pedidoPorAnuncio = new Map<string, PedidoRow>();
@@ -286,15 +295,15 @@ export async function carregarAnunciosProprios(env: Env, userId: string, origem:
       subcategoria: row.subcategoria,
       condicao: row.condicao,
       modalidade: row.modalidade,
-      precoCentavos: row.preco_centavos,
+      precoCentavos: converterParaCentavos(row.preco),
       aceitaOfertas: row.aceita_ofertas === 1,
       ...mapearDetalhesTrocaDoacao(row),
       entregas: JSON.parse(row.entregas) as EntregaId[],
       localizacao: extrairLocalizacao(row),
       status: row.status,
       imagens: (imagensPorAnuncio.get(row.id) ?? []).map((imagem) => ({
-        chave: imagem.chave,
-        url: montarUrlArquivo(origem, imagem.chave) ?? '',
+        chave: imagem.arquivo,
+        url: montarUrlArquivo(origem, imagem.arquivo) ?? '',
       })),
       visualizacoes: row.visualizacoes,
       contatos: row.contatos,

@@ -15,13 +15,13 @@ import { gerarId } from '../cripto';
 import { geocodificarCep } from '../geo';
 import { exigeConfirmacaoEmail, type Env } from '../env';
 import { ErroApi, agoraIso, lerCorpo, responderJson } from '../http';
-import { buscarUsuario, carregarAnunciosProprios, type AnuncioRow, type UsuarioRow } from '../mapeadores';
+import { buscarUsuario, carregarAnunciosProprios, converterParaReais, type AnuncioRow, type UsuarioRow } from '../mapeadores';
 import { buscarSessao, exigirSessao } from '../sessao';
 import { arquivoPertenceAoUsuario, removerArquivos } from './arquivos';
 
 // Publicar exige e-mail confirmado e foto de rosto (identificação na entrega de trocas e doações).
 function verificarPodePublicar(usuario: UsuarioRow, env: Env) {
-  if (exigeConfirmacaoEmail(env) && !usuario.email_confirmado_em) {
+  if (exigeConfirmacaoEmail(env) && !usuario.email_confirmado) {
     throw new ErroApi(403, 'EMAIL_NAO_CONFIRMADO', 'Confirme seu e-mail para publicar itens.');
   }
   if (!usuario.foto_chave) {
@@ -32,7 +32,7 @@ function verificarPodePublicar(usuario: UsuarioRow, env: Env) {
 async function buscarAnuncioDoUsuario(env: Env, anuncioId: string, userId: string) {
   const anuncio = await env.DB.prepare('SELECT * FROM listings WHERE id = ?').bind(anuncioId).first<AnuncioRow>();
   // Anúncio de outra pessoa responde como inexistente, para não revelar ids.
-  if (!anuncio || anuncio.user_id !== userId) {
+  if (!anuncio || anuncio.usuario_id !== userId) {
     throw new ErroApi(404, 'NAO_ENCONTRADO', 'Anúncio não encontrado.');
   }
   return anuncio;
@@ -78,7 +78,7 @@ type Localizacao = Awaited<ReturnType<typeof montarLocalizacao>>;
 
 // Colunas gravadas na criação e na edição (mesma ordem de COLUNAS_ANUNCIO).
 const COLUNAS_ANUNCIO = [
-  'titulo', 'descricao', 'categoria', 'subcategoria', 'condicao', 'modalidade', 'preco_centavos', 'aceita_ofertas',
+  'titulo', 'descricao', 'categoria', 'subcategoria', 'condicao', 'modalidade', 'preco', 'aceita_ofertas',
   'preferencia_troca', 'valor_estimado_centavos', 'troca_qualquer_categoria', 'troca_categorias', 'troca_complemento',
   'doacao_destino', 'doacao_imediata', 'entregas', 'cep', 'bairro', 'cidade', 'uf', 'latitude', 'longitude',
 ];
@@ -93,7 +93,7 @@ function montarValoresAnuncio(dados: z.output<typeof anuncioApiSchema>, local: L
     dados.subcategoria,
     dados.condicao,
     dados.modalidade,
-    dados.precoCentavos,
+    converterParaReais(dados.precoCentavos),
     dados.modalidade === 'venda' && dados.aceitaOfertas ? 1 : 0,
     troca ? dados.preferenciaTroca : null,
     troca ? dados.valorEstimadoCentavos : null,
@@ -142,7 +142,7 @@ export async function criarAnuncio(request: Request, env: Env, origem: string) {
 
   const anuncioId = gerarId();
   const agora = agoraIso();
-  const colunas = ['id', 'user_id', ...COLUNAS_ANUNCIO, 'criado_em', 'atualizado_em'];
+  const colunas = ['id', 'usuario_id', ...COLUNAS_ANUNCIO, 'criado_em', 'atualizado_em'];
   await env.DB.batch([
     env.DB.prepare(`INSERT INTO listings (${colunas.join(', ')}) VALUES (${colunas.map(() => '?').join(', ')})`).bind(
       anuncioId,
@@ -152,7 +152,7 @@ export async function criarAnuncio(request: Request, env: Env, origem: string) {
       agora,
     ),
     ...dados.imagens.map((chave, ordem) =>
-      env.DB.prepare('INSERT INTO listing_images (id, listing_id, chave, ordem) VALUES (?, ?, ?, ?)').bind(
+      env.DB.prepare('INSERT INTO listing_images (id, item_id, arquivo, ordem) VALUES (?, ?, ?, ?)').bind(
         gerarId(),
         anuncioId,
         chave,
@@ -181,18 +181,18 @@ export async function editarAnuncio(request: Request, env: Env, anuncioId: strin
   await validarImagens(env, dados.imagens, usuario.id);
   const local = await montarLocalizacao(env, usuario, dados.entregas);
 
-  const anteriores = await env.DB.prepare('SELECT chave FROM listing_images WHERE listing_id = ?')
+  const anteriores = await env.DB.prepare('SELECT arquivo FROM listing_images WHERE item_id = ?')
     .bind(anuncioId)
-    .all<{ chave: string }>();
-  const removidas = anteriores.results.map((linha) => linha.chave).filter((chave) => !dados.imagens.includes(chave));
+    .all<{ arquivo: string }>();
+  const removidas = anteriores.results.map((linha) => linha.arquivo).filter((chave) => !dados.imagens.includes(chave));
 
   await env.DB.batch([
     env.DB.prepare(
       `UPDATE listings SET ${COLUNAS_ANUNCIO.map((coluna) => `${coluna} = ?`).join(', ')}, atualizado_em = ? WHERE id = ?`,
     ).bind(...montarValoresAnuncio(dados, local), agoraIso(), anuncioId),
-    env.DB.prepare('DELETE FROM listing_images WHERE listing_id = ?').bind(anuncioId),
+    env.DB.prepare('DELETE FROM listing_images WHERE item_id = ?').bind(anuncioId),
     ...dados.imagens.map((chave, ordem) =>
-      env.DB.prepare('INSERT INTO listing_images (id, listing_id, chave, ordem) VALUES (?, ?, ?, ?)').bind(
+      env.DB.prepare('INSERT INTO listing_images (id, item_id, arquivo, ordem) VALUES (?, ?, ?, ?)').bind(
         gerarId(),
         anuncioId,
         chave,
@@ -244,11 +244,11 @@ export async function excluirAnuncio(request: Request, env: Env, anuncioId: stri
     );
   }
 
-  const imagens = await env.DB.prepare('SELECT chave FROM listing_images WHERE listing_id = ?')
+  const imagens = await env.DB.prepare('SELECT arquivo FROM listing_images WHERE item_id = ?')
     .bind(anuncioId)
-    .all<{ chave: string }>();
+    .all<{ arquivo: string }>();
   await env.DB.prepare('DELETE FROM listings WHERE id = ?').bind(anuncioId).run();
-  await removerArquivos(env, imagens.results.map((linha) => linha.chave));
+  await removerArquivos(env, imagens.results.map((linha) => linha.arquivo));
 
   const resposta: MensagemResposta = { mensagem: 'Anúncio excluído.' };
   return responderJson(resposta);
@@ -300,15 +300,15 @@ export async function cancelarDestaque(request: Request, env: Env, anuncioId: st
 
 // Visualização pública de um anúncio (base da tela de detalhe). Conta visualizações de quem não é o dono.
 export async function registrarVisualizacao(request: Request, env: Env, anuncioId: string) {
-  const anuncio = await env.DB.prepare("SELECT user_id FROM listings WHERE id = ? AND status <> 'arquivado'")
+  const anuncio = await env.DB.prepare("SELECT usuario_id FROM listings WHERE id = ? AND status <> 'arquivado'")
     .bind(anuncioId)
-    .first<{ user_id: string }>();
+    .first<{ usuario_id: string }>();
   if (!anuncio) {
     throw new ErroApi(404, 'NAO_ENCONTRADO', 'Anúncio não encontrado.');
   }
 
   const sessao = await buscarSessao(env, request);
-  if (sessao?.userId !== anuncio.user_id) {
+  if (sessao?.userId !== anuncio.usuario_id) {
     await env.DB.prepare('UPDATE listings SET visualizacoes = visualizacoes + 1 WHERE id = ?').bind(anuncioId).run();
   }
 
@@ -320,11 +320,11 @@ export async function registrarVisualizacao(request: Request, env: Env, anuncioI
 export async function denunciarAnuncio(request: Request, env: Env, anuncioId: string) {
   const sessao = await exigirSessao(env, request);
   const { motivo, detalhes } = await lerCorpo(request, denunciaApiSchema);
-  const anuncio = await env.DB.prepare('SELECT user_id FROM listings WHERE id = ?').bind(anuncioId).first<{ user_id: string }>();
+  const anuncio = await env.DB.prepare('SELECT usuario_id FROM listings WHERE id = ?').bind(anuncioId).first<{ usuario_id: string }>();
   if (!anuncio) {
     throw new ErroApi(404, 'NAO_ENCONTRADO', 'Anúncio não encontrado.');
   }
-  if (anuncio.user_id === sessao.userId) {
+  if (anuncio.usuario_id === sessao.userId) {
     throw new ErroApi(409, 'PROPRIO_ANUNCIO', 'Você não pode denunciar o próprio anúncio.');
   }
 
